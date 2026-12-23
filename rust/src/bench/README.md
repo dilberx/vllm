@@ -435,6 +435,8 @@ to measure a concurrent serving-style workload.
 
 A completions or chat stream that ends without `data: [DONE]`, or that carries an `error` object, counts as a failed request. A server that never sends `[DONE]` gets 0% success here, while Python `vllm bench serve` still counts its requests as successful.
 
+An `openai-responses` stream counts as a failed request when its terminal event reports `status: "cancelled"`, even after partial output, because vLLM ends an aborted request that way. Stopping at the output token limit (`incomplete`) still counts as a success.
+
 ### Embedding / Pooling
 
 | Backend | API Endpoint | Description |

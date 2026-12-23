@@ -21,6 +21,7 @@ struct ResponsesEvent {
 
 #[derive(serde::Deserialize)]
 struct ResponsesEventResponse {
+    status: Option<String>,
     usage: Option<ResponsesUsage>,
 }
 
@@ -197,7 +198,16 @@ impl ResponsesStream {
             // with `status: "incomplete"`; the spec also has `response.incomplete`.
             Some("response.completed" | "response.incomplete") => {
                 self.saw_terminal_event = true;
-                if let Some(usage) = event.response.and_then(|r| r.usage) {
+                let Some(response) = event.response else {
+                    return;
+                };
+                // vLLM ends an aborted request with `response.completed` and
+                // `status: "cancelled"`, after whatever it had generated. The
+                // output stopped early, so it must not count toward throughput.
+                if response.status.as_deref() == Some("cancelled") {
+                    self.stream_error.get_or_insert_with(|| "Response was cancelled.".to_string());
+                }
+                if let Some(usage) = response.usage {
                     if let Some(n) = usage.output_tokens {
                         self.output.output_tokens = n as usize;
                     }
@@ -399,6 +409,40 @@ mod tests {
 
         assert!(!output.success);
         assert!(output.error.contains("server_error"));
+    }
+
+    /// A cancelled response keeps its partial text and usage but fails, as in
+    /// Python's `async_request_openai_responses`.
+    #[test]
+    fn test_cancelled_response_after_text_fails() {
+        let output = run(&[
+            text_delta("partial"),
+            event(
+                "response.completed",
+                ",\"response\":{\"status\":\"cancelled\",\
+                 \"usage\":{\"input_tokens\":5,\"output_tokens\":1}}",
+            ),
+        ]);
+
+        assert!(!output.success);
+        assert!(output.error.contains("cancelled"), "{}", output.error);
+        assert_eq!(output.generated_text, "partial");
+        assert_eq!((output.prompt_len, output.output_tokens), (5, 1));
+    }
+
+    /// Truncation at the output limit is not a cancellation.
+    #[test]
+    fn test_incomplete_status_still_succeeds() {
+        let output = run(&[
+            text_delta("Hi"),
+            event(
+                "response.completed",
+                ",\"response\":{\"status\":\"incomplete\",\
+                 \"usage\":{\"output_tokens\":1}}",
+            ),
+        ]);
+
+        assert!(output.success, "{}", output.error);
     }
 
     #[test]
